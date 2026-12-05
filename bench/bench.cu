@@ -1,0 +1,347 @@
+// 统一基准程序：reduction / gemm / kjt / bf16。
+//
+// 用法：
+//   bench.exe [all|reduction|gemm|kjt|bf16] [--out-dir DIR]
+#include <cuda_runtime.h>
+
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <filesystem>
+#include <functional>
+#include <iomanip>
+#include <iostream>
+#include <random>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "bench_common.h"
+#include "common/cuda_utils.h"
+#include "gemm/block_tiled/block_tiled.h"
+#include "gemm/cublas/cublas_gemm.h"
+#include "gemm/naive/naive.h"
+#include "gemm/register_tiled/register_tiled.h"
+#include "gemm/tiled/tiled.h"
+#include "reduction/cub_reduce/cub_reduce.h"
+#include "reduction/indexed/indexed.h"
+#include "reduction/multi/multi.h"
+#include "reduction/naive/naive.h"
+#include "reduction/sequential/sequential.h"
+#include "reduction/shuffle/shuffle.h"
+#include "reduction/vectorized/vectorized.h"
+
+namespace {
+
+using namespace cuda_opt;
+
+template <class T>
+class DevBuf {
+public:
+    explicit DevBuf(std::size_t count = 0) : count_(count) {
+        if (count_ > 0) {
+            cuda_check(cudaMalloc(reinterpret_cast<void**>(&ptr_),
+                                  count_ * sizeof(T)),
+                       "cudaMalloc");
+        }
+    }
+    ~DevBuf() {
+        if (ptr_ != nullptr) { cudaFree(ptr_); }
+    }
+    DevBuf(const DevBuf&) = delete;
+    DevBuf& operator=(const DevBuf&) = delete;
+
+    T* data() { return ptr_; }
+    const T* data() const { return ptr_; }
+
+    void upload(const std::vector<T>& host) {
+        if (!host.empty()) {
+            cuda_check(cudaMemcpy(ptr_, host.data(), host.size() * sizeof(T),
+                                  cudaMemcpyHostToDevice),
+                       "cudaMemcpy(H2D)");
+        }
+    }
+
+private:
+    T* ptr_ = nullptr;
+    std::size_t count_ = 0;
+};
+
+std::string fmt(double v, int precision = 1) {
+    std::ostringstream os;
+    os << std::fixed << std::setprecision(precision) << v;
+    return os.str();
+}
+
+std::vector<float> random_floats(std::size_t n, std::uint32_t seed) {
+    std::mt19937 rng(seed);
+    std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
+    std::vector<float> out(n);
+    for (std::size_t i = 0; i < n; ++i) { out[i] = dist(rng); }
+    return out;
+}
+
+constexpr int kReductionSize = 16000000;
+constexpr int kGemmSize = 1024;
+constexpr int kWarmup = 3;
+constexpr int kIters = 10;
+
+struct ReductionRow {
+    std::string variant;
+    double ms = 0.0;
+    double gbps = 0.0;
+    double pct = 0.0;
+    double speedup = 1.0;
+};
+
+void run_reduction(const std::filesystem::path& out_dir) {
+    const bench::EnvInfo env = bench::query_env();
+    const long long n = kReductionSize;
+    const std::size_t bytes = static_cast<std::size_t>(n) * sizeof(float);
+
+    std::vector<float> host = random_floats(static_cast<std::size_t>(n), 42u);
+    DevBuf<float> d(host.size());
+    d.upload(host);
+    DevBuf<float> out(1);
+
+    struct Variant {
+        const char* name;
+        void (*sum)(const float*, long long, float*, float*);
+        long long (*partial_count)(long long);
+    };
+    const Variant variants[] = {
+        {"naive", reduction::naive_sum, reduction::naive_partial_count},
+        {"indexed", reduction::indexed_sum, reduction::indexed_partial_count},
+        {"sequential", reduction::sequential_sum,
+         reduction::sequential_partial_count},
+        {"multi", reduction::multi_sum, reduction::multi_partial_count},
+        {"shuffle", reduction::shuffle_sum, reduction::shuffle_partial_count},
+        {"vectorized", reduction::vectorized_sum,
+         reduction::vectorized_partial_count},
+    };
+
+    std::vector<ReductionRow> rows;
+    auto add_row = [&](const std::string& name, double ms) {
+        ReductionRow row;
+        row.variant = name;
+        row.ms = ms;
+        row.gbps = bytes / (ms * 1.0e6);
+        row.pct = env.bw_gbps > 0.0 ? row.gbps / env.bw_gbps * 100.0 : 0.0;
+        rows.push_back(row);
+    };
+
+    std::printf("  %-12s %9s     %8s  %6s\n", "variant", "ms", "GB/s", "%BW");
+    for (const Variant& v : variants) {
+        const long long partial_count = v.partial_count(n);
+        DevBuf<float> partial(static_cast<std::size_t>(partial_count));
+        const double ms = bench::median_ms(
+            [&] { v.sum(d.data(), n, partial.data(), out.data()); }, kWarmup,
+            kIters);
+        add_row(v.name, ms);
+    }
+
+    {
+        const std::size_t temp_bytes = reduction::cub_temp_bytes(n);
+        DevBuf<char> temp(temp_bytes);
+        const double ms = bench::median_ms(
+            [&] {
+                reduction::cub_sum(d.data(), n, temp.data(), temp_bytes,
+                                   out.data());
+            },
+            kWarmup, kIters);
+        add_row("cub", ms);
+    }
+
+    const double naive_ms = rows.front().ms;
+    for (ReductionRow& row : rows) {
+        row.speedup = naive_ms / row.ms;
+        std::printf("  %-12s %9.3f ms  %8.1f GB/s  %6.1f%%  %5.2fx\n",
+                    row.variant.c_str(), row.ms, row.gbps, row.pct,
+                    row.speedup);
+    }
+
+    // CSV
+    std::ostringstream csv;
+    csv << "variant,ms,gbps,pct_theoretical,speedup\n";
+    for (const ReductionRow& row : rows) {
+        csv << row.variant << "," << fmt(row.ms, 3) << "," << fmt(row.gbps, 1)
+            << "," << fmt(row.pct, 1) << "," << fmt(row.speedup, 2) << "\n";
+    }
+    bench::write_text_file(out_dir / "reduction.csv", csv.str());
+
+    // Markdown
+    std::ostringstream md;
+    md << "# Reduction 基准\n\n" << bench::env_markdown(env) << "\n";
+    md << "- 输入：n = " << n << " 个 float（" << fmt(bytes / 1.0e6)
+       << " MB）\n";
+    md << "- 计时：" << kWarmup << " 次 warm-up，" << kIters
+       << " 次迭代，取中位数\n\n";
+    md << "| 变体 | 中位耗时 (ms) | GB/s | 占理论带宽 | 相对 naive |\n";
+    md << "| --- | ---: | ---: | ---: | ---: |\n";
+    for (const ReductionRow& row : rows) {
+        md << "| " << row.variant << " | " << fmt(row.ms, 3) << " | "
+           << fmt(row.gbps, 1) << " | " << fmt(row.pct, 1) << "% | "
+           << fmt(row.speedup, 2) << "× |\n";
+    }
+    bench::write_text_file(out_dir / "reduction.md", md.str());
+
+    // SVG
+    std::vector<std::string> labels;
+    std::vector<double> pct;
+    std::vector<std::string> value_labels;
+    for (const ReductionRow& row : rows) {
+        labels.push_back(row.variant);
+        pct.push_back(row.pct);
+        value_labels.push_back(fmt(row.gbps, 1) + " GB/s");
+    }
+    bench::write_bar_chart_svg(out_dir / "reduction.svg", "Reduction 带宽",
+                               "占理论带宽 (%)", labels, pct, value_labels);
+}
+
+struct GemmRow {
+    std::string variant;
+    double ms = 0.0;
+    double gflops = 0.0;
+    double pct = 0.0;
+    double speedup = 1.0;
+};
+
+void run_gemm(const std::filesystem::path& out_dir) {
+    const bench::EnvInfo env = bench::query_env();
+    const int M = kGemmSize;
+    const int N = kGemmSize;
+    const int K = kGemmSize;
+    const std::size_t an = static_cast<std::size_t>(M) * K;
+    const std::size_t bn = static_cast<std::size_t>(K) * N;
+    const std::size_t cn = static_cast<std::size_t>(M) * N;
+
+    const std::vector<float> host_a = random_floats(an, 123u);
+    const std::vector<float> host_b = random_floats(bn, 456u);
+    DevBuf<float> dA(an);
+    DevBuf<float> dB(bn);
+    DevBuf<float> dC(cn);
+    dA.upload(host_a);
+    dB.upload(host_b);
+    cuda_check(cudaMemset(dC.data(), 0, cn * sizeof(float)), "gemm memset C");
+
+    struct Variant {
+        const char* name;
+        void (*gemm)(const float*, const float*, float*, int, int, int);
+    };
+    const Variant variants[] = {
+        {"naive", gemm::naive_gemm},
+        {"tiled", gemm::tiled_gemm},
+        {"block_tiled", gemm::block_tiled_gemm},
+        {"register_tiled", gemm::register_tiled_gemm},
+        {"cublas", gemm::cublas_gemm},
+    };
+
+    const double flops = 2.0 * M * N * K;
+    std::vector<GemmRow> rows;
+    std::printf("  %-15s %9s  %9s  %6s\n", "variant", "ms", "GFLOP/s", "%FP32");
+    for (const Variant& v : variants) {
+        const double ms = bench::median_ms(
+            [&] { v.gemm(dA.data(), dB.data(), dC.data(), M, N, K); }, kWarmup,
+            kIters);
+        GemmRow row;
+        row.variant = v.name;
+        row.ms = ms;
+        row.gflops = flops / (ms * 1.0e6);
+        row.pct = env.fp32_peak_gflops > 0.0
+                      ? row.gflops / env.fp32_peak_gflops * 100.0
+                      : 0.0;
+        rows.push_back(row);
+    }
+
+    const double naive_ms = rows.front().ms;
+    for (GemmRow& row : rows) {
+        row.speedup = naive_ms / row.ms;
+        std::printf("  %-15s %9.3f ms  %9.1f  %6.1f%%  %5.2fx\n",
+                    row.variant.c_str(), row.ms, row.gflops, row.pct,
+                    row.speedup);
+    }
+
+    // CSV
+    std::ostringstream csv;
+    csv << "variant,ms,gflops,pct_fp32_peak,speedup\n";
+    for (const GemmRow& row : rows) {
+        csv << row.variant << "," << fmt(row.ms, 3) << ","
+            << fmt(row.gflops, 1) << "," << fmt(row.pct, 1) << ","
+            << fmt(row.speedup, 2) << "\n";
+    }
+    bench::write_text_file(out_dir / "gemm.csv", csv.str());
+
+    // Markdown
+    std::ostringstream md;
+    md << "# GEMM 基准\n\n" << bench::env_markdown(env) << "\n";
+    md << "- 输入：M = N = K = " << kGemmSize << "，FP32\n";
+    md << "- 计时：" << kWarmup << " 次 warm-up，" << kIters
+       << " 次迭代，取中位数\n\n";
+    md << "| 变体 | 中位耗时 (ms) | GFLOP/s | 占 FP32 峰值 | 相对 naive |\n";
+    md << "| --- | ---: | ---: | ---: | ---: |\n";
+    for (const GemmRow& row : rows) {
+        md << "| " << row.variant << " | " << fmt(row.ms, 3) << " | "
+           << fmt(row.gflops, 1) << " | " << fmt(row.pct, 1) << "% | "
+           << fmt(row.speedup, 2) << "× |\n";
+    }
+    bench::write_text_file(out_dir / "gemm.md", md.str());
+
+    // SVG
+    std::vector<std::string> labels;
+    std::vector<double> pct;
+    std::vector<std::string> value_labels;
+    for (const GemmRow& row : rows) {
+        labels.push_back(row.variant);
+        pct.push_back(row.pct);
+        value_labels.push_back(fmt(row.gflops, 1) + " GFLOP/s");
+    }
+    bench::write_bar_chart_svg(out_dir / "gemm.svg", "GEMM 算力",
+                               "占 FP32 峰值 (%)", labels, pct, value_labels);
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    try {
+        std::string suite = "all";
+        std::filesystem::path out_dir = "results";
+        bool suite_set = false;
+
+        for (int i = 1; i < argc; ++i) {
+            const std::string arg = argv[i];
+            if (arg == "--out-dir") {
+                if (i + 1 >= argc) { throw std::invalid_argument("--out-dir 缺少路径"); }
+                out_dir = argv[++i];
+            }
+            else if (!arg.empty() && arg[0] == '-') {
+                throw std::invalid_argument("未知选项：" + arg);
+            }
+            else if (!suite_set) {
+                suite = arg;
+                suite_set = true;
+            }
+            else {
+                throw std::invalid_argument("多余的参数：" + arg);
+            }
+        }
+
+        const bool known = suite == "all" || suite == "reduction" ||
+                           suite == "gemm" || suite == "kjt" || suite == "bf16";
+        if (!known) { throw std::invalid_argument("未知套件：" + suite); }
+
+        const bool run_all = suite == "all";
+        if (run_all || suite == "reduction") { run_reduction(out_dir); }
+        if (run_all || suite == "gemm") { run_gemm(out_dir); }
+        if (run_all || suite == "kjt") {
+            std::printf("kjt 套件尚未实现，跳过。\n");
+        }
+        if (run_all || suite == "bf16") {
+            std::printf("bf16 套件尚未实现，跳过。\n");
+        }
+        return 0;
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "bench 失败：%s\n", e.what());
+        return 1;
+    }
+}

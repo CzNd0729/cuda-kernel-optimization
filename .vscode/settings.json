@@ -1,0 +1,26 @@
+{
+  "[c]": {
+    "editor.tabSize": 4,
+    "editor.insertSpaces": true,
+    "editor.detectIndentation": false
+  },
+  "[cpp]": {
+    "editor.tabSize": 4,
+    "editor.insertSpaces": true,
+    "editor.detectIndentation": false
+  },
+  "[cuda-cpp]": {
+    "editor.tabSize": 4,
+    "editor.insertSpaces": true,
+    "editor.detectIndentation": false
+  },
+  "files.watcherExclude": {
+    "**/build/**": true,
+    "**/results/**": true
+  },
+  "search.exclude": {
+    "**/build/**": true,
+    "**/results/**": true
+  },
+  "C_Cpp.intelliSenseCacheSize": 8192
+}

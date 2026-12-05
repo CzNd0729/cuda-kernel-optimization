@@ -1,0 +1,7 @@
+build/
+*.pdb
+
+# Nsight 原始报告体积大且依赖机器，不入库；生成的文字导出与截图入库。
+results/profiles/*.ncu-rep
+results/profiles/*.nsys-rep
+results/profiles/*.sqlite
