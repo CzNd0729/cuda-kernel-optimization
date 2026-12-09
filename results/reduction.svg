@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720.0" height="360.0" viewBox="0 0 720 360" font-family="Microsoft YaHei, Segoe UI, sans-serif">
+  <rect width="100%" height="100%" fill="#ffffff"/>
+  <text x="360.0" y="26" text-anchor="middle" font-size="16" font-weight="bold" fill="#222222">Reduction 带宽</text>
+  <line x1="70.0" y1="44.0" x2="70.0" y2="294.0" stroke="#444444" stroke-width="1"/>
+  <line x1="70.0" y1="294.0" x2="700.0" y2="294.0" stroke="#444444" stroke-width="1"/>
+  <line x1="70.0" y1="231.5" x2="700.0" y2="231.5" stroke="#e5e5e5" stroke-width="1"/>
+  <text x="62.0" y="235.5" text-anchor="end" font-size="11" fill="#555555">25.0</text>
+  <line x1="70.0" y1="169.0" x2="700.0" y2="169.0" stroke="#e5e5e5" stroke-width="1"/>
+  <text x="62.0" y="173.0" text-anchor="end" font-size="11" fill="#555555">50.0</text>
+  <line x1="70.0" y1="106.5" x2="700.0" y2="106.5" stroke="#e5e5e5" stroke-width="1"/>
+  <text x="62.0" y="110.5" text-anchor="end" font-size="11" fill="#555555">75.0</text>
+  <line x1="70.0" y1="44.0" x2="700.0" y2="44.0" stroke="#e5e5e5" stroke-width="1"/>
+  <text x="62.0" y="48.0" text-anchor="end" font-size="11" fill="#555555">100.0</text>
+  <text x="18" y="169.0" text-anchor="middle" font-size="12" fill="#333333" transform="rotate(-90 18 169.0)">占理论带宽 (%)</text>
+  <rect x="87.1" y="214.9" width="55.8" height="79.1" fill="#4c78a8" rx="2"/>
+  <text x="115.0" y="209.9" text-anchor="middle" font-size="11" fill="#222222">35.5 GB/s</text>
+  <text x="115.0" y="312.0" text-anchor="middle" font-size="12" fill="#333333">naive</text>
+  <rect x="177.1" y="174.2" width="55.8" height="119.8" fill="#4c78a8" rx="2"/>
+  <text x="205.0" y="169.2" text-anchor="middle" font-size="11" fill="#222222">53.7 GB/s</text>
+  <text x="205.0" y="312.0" text-anchor="middle" font-size="12" fill="#333333">indexed</text>
+  <rect x="267.1" y="169.8" width="55.8" height="124.2" fill="#4c78a8" rx="2"/>
+  <text x="295.0" y="164.8" text-anchor="middle" font-size="11" fill="#222222">55.7 GB/s</text>
+  <text x="295.0" y="312.0" text-anchor="middle" font-size="12" fill="#333333">sequential</text>
+  <rect x="357.1" y="59.1" width="55.8" height="234.9" fill="#4c78a8" rx="2"/>
+  <text x="385.0" y="54.1" text-anchor="middle" font-size="11" fill="#222222">105.2 GB/s</text>
+  <text x="385.0" y="312.0" text-anchor="middle" font-size="12" fill="#333333">multi</text>
+  <rect x="447.1" y="59.1" width="55.8" height="234.9" fill="#4c78a8" rx="2"/>
+  <text x="475.0" y="54.1" text-anchor="middle" font-size="11" fill="#222222">105.3 GB/s</text>
+  <text x="475.0" y="312.0" text-anchor="middle" font-size="12" fill="#333333">shuffle</text>
+  <rect x="537.1" y="56.8" width="55.8" height="237.2" fill="#4c78a8" rx="2"/>
+  <text x="565.0" y="51.8" text-anchor="middle" font-size="11" fill="#222222">106.3 GB/s</text>
+  <text x="565.0" y="312.0" text-anchor="middle" font-size="12" fill="#333333">vectorized</text>
+  <rect x="627.1" y="55.9" width="55.8" height="238.1" fill="#4c78a8" rx="2"/>
+  <text x="655.0" y="50.9" text-anchor="middle" font-size="11" fill="#222222">106.7 GB/s</text>
+  <text x="655.0" y="312.0" text-anchor="middle" font-size="12" fill="#333333">cub</text>
+</svg>

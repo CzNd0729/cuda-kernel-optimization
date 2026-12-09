@@ -1,0 +1,8 @@
+variant,ms,gbps,pct_theoretical,speedup
+naive,1.805,35.5,31.7,1.00
+indexed,1.192,53.7,47.9,1.51
+sequential,1.150,55.7,49.7,1.57
+multi,0.608,105.2,94.0,2.97
+shuffle,0.608,105.3,94.0,2.97
+vectorized,0.602,106.3,94.9,3.00
+cub,0.600,106.7,95.2,3.01
