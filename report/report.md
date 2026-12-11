@@ -129,3 +129,16 @@ bench：0.600 ms，106.7 GB/s（3.01×）。
 
 ![Reduction 带宽](../results/reduction.svg)
 
+## GEMM
+
+### gemm naive
+
+bench：4.358 ms，492.8 GFLOP/s（7.1% FP32 峰值）。
+
+![Speed Of Light](images/gemm_naive_speed_of_light.png)
+![Compute Workload Analysis](images/gemm_naive_compute_workload.png)
+
+- 每个 FMA 要读 A、B 各一个 float，算术强度只有 0.25 FLOP/B
+- 卡在 LSU：L1/TEX 98.18%、LSU 管线 98.0%，`naive.cu:21` 的 LDG.E 有 6711 万条
+- DRAM 只有 50.3%，FMA 管线 27.2%，是每条 FMA 配两次全局 load，load 指令吞吐先被打满
+
