@@ -18,6 +18,18 @@ void check_cublas(cublasStatus_t status, const char* what) {
     }
 }
 
+// 复用同一个 handle，避免把 cublasCreate/Destroy 计入每次调用的耗时。
+cublasHandle_t get_handle() {
+    static cublasHandle_t handle = [] {
+        cublasHandle_t h = nullptr;
+        check_cublas(cublasCreate(&h), "cublasCreate");
+        check_cublas(cublasSetMathMode(h, CUBLAS_DEFAULT_MATH),
+                     "cublasSetMathMode");
+        return h;
+    }();
+    return handle;
+}
+
 }  // namespace
 
 void cublas_gemm(const float* A, const float* B, float* C, int M, int N,
@@ -33,16 +45,11 @@ void cublas_gemm(const float* A, const float* B, float* C, int M, int N,
         return;
     }
 
-    cublasHandle_t handle = nullptr;
     const float alpha = 1.0f;
     const float beta = 0.0f;
-    check_cublas(cublasCreate(&handle), "cublasCreate");
-    check_cublas(cublasSetMathMode(handle, CUBLAS_DEFAULT_MATH),
-                 "cublasSetMathMode");
-    check_cublas(cublasSgemm(handle, CUBLAS_OP_N, CUBLAS_OP_N, N, M, K, &alpha,
-                             B, N, A, K, &beta, C, N),
+    check_cublas(cublasSgemm(get_handle(), CUBLAS_OP_N, CUBLAS_OP_N, N, M, K,
+                             &alpha, B, N, A, K, &beta, C, N),
                  "cublasSgemm");
-    check_cublas(cublasDestroy(handle), "cublasDestroy");
 }
 
 }  // namespace cuda_opt::gemm
