@@ -193,7 +193,16 @@ bench：0.479 ms，4487.4 GFLOP/s（64.2%，9.11×）；nsys 里 kernel 0.459 ms
 
 - naive 4.36 ms → register_tiled 0.732 ms（5.95×，42% FP32 峰值），cuBLAS 0.479 ms（64% 峰值）
 - 瓶颈从全局 load 打满 LSU → shared load 打满 LSU → Latency Issue → register_tiled 算力/访存平衡
-- 剩余差距在 LSU 指令占比和 occupancy
+
+
+### 差距分析
+
+- 差距：`register_tiled` 0.732 ms vs cuBLAS 0.479 ms；ncu 下 864 vs 524 µs，约 1.65×。
+- 拆分：指令数 60.39M vs 39.80M（1.52×），IPC 2.61 vs 2.84（1.09×），1.52 × 1.09 ≈ 1.65 与耗时比一致，差距主要在指令数而不是单条指令的执行速度。
+- 多出来的指令主要来自：
+  - 每线程只算 4×4 输出块，寄存器级复用率低于 cuBLAS（128×64 block、122 个寄存器），每个 FMA 需要配更多 shared load；
+  - 搬运阶段有逐元素边界判断和地址计算，每个 k-tile 两次 `__syncthreads()`，且没有 double buffering，搬运和计算串行。
+- 进一步优化方向：减少每个 FMA 附带的指令——更大的每线程输出块、向量化并去掉搬运中的边界判断、double buffering。
 
 ### 基准数据
 
