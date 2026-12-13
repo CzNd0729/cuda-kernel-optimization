@@ -1,0 +1,6 @@
+variant,ms,gflops,pct_fp32_peak,speedup
+naive,4.358,492.8,7.1,1.00
+tiled,4.084,525.8,7.5,1.07
+block_tiled,3.046,705.1,10.1,1.43
+register_tiled,0.732,2933.3,42.0,5.95
+cublas,0.479,4487.4,64.2,9.11

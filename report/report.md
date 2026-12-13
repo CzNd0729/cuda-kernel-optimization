@@ -142,3 +142,70 @@ bench：4.358 ms，492.8 GFLOP/s（7.1% FP32 峰值）。
 - 卡在 LSU：L1/TEX 98.18%、LSU 管线 98.0%，`naive.cu:21` 的 LDG.E 有 6711 万条
 - DRAM 只有 50.3%，FMA 管线 27.2%，是每条 FMA 配两次全局 load，load 指令吞吐先被打满
 
+### gemm tiled
+
+bench：4.084 ms，525.8 GFLOP/s（7.5%，1.07×）。
+
+![Speed Of Light](images/gemm_tiled_speed_of_light.png)
+![Compute Workload Analysis](images/gemm_tiled_compute_workload.png)
+
+- shared memory tiling，block 内协作把 A、B 的 tile 搬进 shared memory
+- DRAM 50.3% → 30.4%，指令 1.57 亿 → 1.01 亿
+- 每个 FMA 还是要读两次 shared memory，L1/TEX 79.5%、mio_throttle 20.9，瓶颈从全局 load 换成 shared load
+- ncu 中耗时 5.02 → 4.39 ms，1.15×
+
+### gemm block_tiled
+
+bench：3.046 ms，705.1 GFLOP/s（10.1%，1.43×）。
+
+![Speed Of Light](images/gemm_block_tiled_speed_of_light.png)
+![Compute Workload Analysis](images/gemm_block_tiled_compute_workload.png)
+
+- 1D block tiling，一个线程算同一行/列的多个输出，把 shared load 在寄存器里复用
+- DRAM 30.4% → 16.2%，指令 1.01 亿 → 9450 万
+- Compute 25.6%、Memory 40.6%，ncu 标 Latency Issue，barrier 7.5、long_scoreboard 7.3、mio_throttle 6.7 分散
+- ncu 中耗时 4.39 → 3.54 ms，只快了 1.40×
+
+### gemm register_tiled
+
+bench：0.732 ms，2933.3 GFLOP/s（42.0%，5.95×）。
+
+![Speed Of Light](images/gemm_register_tiled_speed_of_light.png)
+![Compute Workload Analysis](images/gemm_register_tiled_compute_workload.png)
+
+- 2D register tiling，每线程算 4×4 输出块（16 个累加器），A、B 在寄存器里各复用 4 次，Bs 用 float4（LDS.128）加载、As 标量加载
+- 指令 9450 万 → 6039 万，IPC 1.00 → 2.61，Issue Slots 23.0% → 64.0%，ncu 中耗时 3.54 ms → 864 µs
+- Compute 64.0%、Memory 65.5% 持平，Shared FMA Heavy 40.3%、LSU 53.6%
+- stall 主要是 not_selected 3.22，算力和访存都吃上了
+
+### gemm cublas
+
+bench：0.479 ms，4487.4 GFLOP/s（64.2%，9.11×）；nsys 里 kernel 0.459 ms（约 67% 峰值），与 bench 基本一致。
+
+![Speed Of Light](images/gemm_cublas_speed_of_light.png)
+![Compute Workload Analysis](images/gemm_cublas_compute_workload.png)
+
+- cuBLAS 对照（`ampere_sgemm_128x64_nn`）
+- block 128、122 个寄存器，occupancy 30.6%，但 IPC 2.84、Issue Slots 69.8%、FMA 59.1%、DRAM 62.6%，stall 只剩 not_selected 1.62
+- 和 register_tiled 比（ncu）：523.7 vs 864.3 µs，指令 3980 万 vs 6039 万，差在 LSU 指令偏多、FMA 没喂满
+
+### 小结
+
+- naive 4.36 ms → register_tiled 0.732 ms（5.95×，42% FP32 峰值），cuBLAS 0.479 ms（64% 峰值）
+- 瓶颈从全局 load 打满 LSU → shared load 打满 LSU → Latency Issue → register_tiled 算力/访存平衡
+- 剩余差距在 LSU 指令占比和 occupancy
+
+### 基准数据
+
+- 输入：M = N = K = 1024，FP32
+- 计时：3 次 warm-up，10 次迭代，取中位数
+
+| 变体 | 中位耗时 (ms) | GFLOP/s | 占 FP32 峰值 | 相对 naive |
+| --- | ---: | ---: | ---: | ---: |
+| naive | 4.358 | 492.8 | 7.1% | 1.00× |
+| tiled | 4.084 | 525.8 | 7.5% | 1.07× |
+| block_tiled | 3.046 | 705.1 | 10.1% | 1.43× |
+| register_tiled | 0.732 | 2933.3 | 42.0% | 5.95× |
+| cublas | 0.479 | 4487.4 | 64.2% | 9.11× |
+
+![GEMM 算力](../results/gemm.svg)

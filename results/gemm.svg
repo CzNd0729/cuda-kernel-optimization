@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720.0" height="360.0" viewBox="0 0 720 360" font-family="Microsoft YaHei, Segoe UI, sans-serif">
+  <rect width="100%" height="100%" fill="#ffffff"/>
+  <text x="360.0" y="26" text-anchor="middle" font-size="16" font-weight="bold" fill="#222222">GEMM 算力</text>
+  <line x1="70.0" y1="44.0" x2="70.0" y2="294.0" stroke="#444444" stroke-width="1"/>
+  <line x1="70.0" y1="294.0" x2="700.0" y2="294.0" stroke="#444444" stroke-width="1"/>
+  <line x1="70.0" y1="231.5" x2="700.0" y2="231.5" stroke="#e5e5e5" stroke-width="1"/>
+  <text x="62.0" y="235.5" text-anchor="end" font-size="11" fill="#555555">20.0</text>
+  <line x1="70.0" y1="169.0" x2="700.0" y2="169.0" stroke="#e5e5e5" stroke-width="1"/>
+  <text x="62.0" y="173.0" text-anchor="end" font-size="11" fill="#555555">40.0</text>
+  <line x1="70.0" y1="106.5" x2="700.0" y2="106.5" stroke="#e5e5e5" stroke-width="1"/>
+  <text x="62.0" y="110.5" text-anchor="end" font-size="11" fill="#555555">60.0</text>
+  <line x1="70.0" y1="44.0" x2="700.0" y2="44.0" stroke="#e5e5e5" stroke-width="1"/>
+  <text x="62.0" y="48.0" text-anchor="end" font-size="11" fill="#555555">80.0</text>
+  <text x="18" y="169.0" text-anchor="middle" font-size="12" fill="#333333" transform="rotate(-90 18 169.0)">占 FP32 峰值 (%)</text>
+  <rect x="101.0" y="272.0" width="64.0" height="22.0" fill="#4c78a8" rx="2"/>
+  <text x="133.0" y="267.0" text-anchor="middle" font-size="11" fill="#222222">492.8 GFLOP/s</text>
+  <text x="133.0" y="312.0" text-anchor="middle" font-size="12" fill="#333333">naive</text>
+  <rect x="227.0" y="270.5" width="64.0" height="23.5" fill="#4c78a8" rx="2"/>
+  <text x="259.0" y="265.5" text-anchor="middle" font-size="11" fill="#222222">525.8 GFLOP/s</text>
+  <text x="259.0" y="312.0" text-anchor="middle" font-size="12" fill="#333333">tiled</text>
+  <rect x="353.0" y="262.5" width="64.0" height="31.5" fill="#4c78a8" rx="2"/>
+  <text x="385.0" y="257.5" text-anchor="middle" font-size="11" fill="#222222">705.1 GFLOP/s</text>
+  <text x="385.0" y="312.0" text-anchor="middle" font-size="12" fill="#333333">block_tiled</text>
+  <rect x="479.0" y="162.8" width="64.0" height="131.2" fill="#4c78a8" rx="2"/>
+  <text x="511.0" y="157.8" text-anchor="middle" font-size="11" fill="#222222">2933.3 GFLOP/s</text>
+  <text x="511.0" y="312.0" text-anchor="middle" font-size="12" fill="#333333">register_tiled</text>
+  <rect x="605.0" y="93.3" width="64.0" height="200.7" fill="#4c78a8" rx="2"/>
+  <text x="637.0" y="88.3" text-anchor="middle" font-size="11" fill="#222222">4487.4 GFLOP/s</text>
+  <text x="637.0" y="312.0" text-anchor="middle" font-size="12" fill="#333333">cublas</text>
+</svg>
