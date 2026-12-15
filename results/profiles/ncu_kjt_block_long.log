@@ -1,0 +1,11 @@
+﻿==PROF== Connected to process 35084 (D:\Project\cuda-kernel-optimization\build\bin\bench.exe)
+==PROF== Profiling "kjt_row_sum_kernel": 0%....50%....100% - 45 passes
+==PROF== Disconnected from process 35084
+  load   variant               ms      GB/s     %BW        rows/s
+  short  block_per_row      3.820 ms       1.2 GB/s     1.1%      34312904
+  short  warp_per_row       0.386 ms      12.2 GB/s    10.9%     339973439
+  long   block_per_row      0.356 ms      47.1 GB/s    42.0%        179590
+  long   warp_per_row       0.273 ms      61.5 GB/s    54.9%        234563
+  mixed  block_per_row      0.383 ms      23.2 GB/s    20.7%      21397526
+  mixed  warp_per_row       0.248 ms      35.7 GB/s    31.9%      32993943
+==PROF== Report: D:\Project\cuda-kernel-optimization\results\profiles\kjt_block_long.ncu-repz

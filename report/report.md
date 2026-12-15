@@ -218,3 +218,56 @@ bench：0.479 ms，4487.4 GFLOP/s（64.2%，9.11×）；nsys 里 kernel 0.459 ms
 | cublas | 0.479 | 4487.4 | 64.2% | 9.11× |
 
 ![GEMM 算力](../results/gemm.svg)
+
+## KJT
+
+三种负载：short 为 131072 行 × 8 元素（行多、行长极短），long 为 64 行 × 65536 元素（行少、行长极长），mixed 为 8192 行，行长在 {1, 7, 63, 255, 1023} 间循环。
+
+ncu 指标（`--set full`，取自 `results/profiles/kjt_ncu_metrics.csv`）：
+
+| 负载 | 变体 | Duration (ms) | DRAM | L1/TEX | Compute | 指令数 | IPC | Occupancy |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| short | block_per_row | 2.460 | 2.05% | 88.78% | 88.72% | 112,984,064 | 1.69 | 91.37% |
+| short | warp_per_row | 0.150 | 33.69% | 60.82% | 59.98% | 6,946,816 | 1.74 | 95.69% |
+| long | block_per_row | 0.161 | 94.95% | 12.09% | 6.78% | 841,600 | 0.19 | 53.21% |
+| long | warp_per_row | 0.161 | 95.90% | 31.04% | 6.19% | 307,776 | 0.18 | 17.15% |
+| mixed | block_per_row | 0.172 | 48.93% | 83.36% | 82.53% | 7,469,366 | 1.62 | 92.48% |
+| mixed | warp_per_row | 0.090 | 93.07% | 16.07% | 15.76% | 825,676 | 0.36 | 65.09% |
+
+### kjt block_per_row
+
+bench：short 1.962 ms，2.4 GB/s（2.1%）；long 0.164 ms，102.4 GB/s（91.4%）；mixed 0.146 ms，60.8 GB/s（54.3%）。
+
+- short：每 block 256 线程只处理 8 个元素，瓶颈在 LSU 和 shared memory 归约；指令 1.13 亿条，是 warp 版的 16 倍
+- long：已吃满带宽，occupancy 53.21%、IPC 0.19，受显存延迟限制
+- mixed：短行占比高，仍受 LSU 和归约开销限制
+
+### kjt warp_per_row
+
+bench：short 0.135 ms，34.9 GB/s（31.2%）；long 0.164 ms，102.6 GB/s（91.6%）；mixed 0.108 ms，81.8 GB/s（73.0%）。
+
+- short：指令 695 万条，每 warp 只读 8 个 float，访存请求不够密，打不满带宽
+- long：occupancy 只有 17.15%（64 行只够 8 个 block），但长循环足以掩盖延迟
+- mixed：接近带宽上限
+
+### 小结
+
+- warp-per-row 在 short（14.5×）和 mixed（1.35×）明显更快，long 持平
+- block-per-row 在短行下每 block 只有少量线程有效，同步和归约开销占主导；warp-per-row 每 warp 一行，线程利用率高
+- long 两者都到达带宽上限（~100 GB/s）
+
+### 基准数据
+
+- 计时：3 次 warm-up，10 次迭代，取中位数
+- 带宽口径：`values` 读字节 + `out` 写字节
+
+| 负载 | 变体 | 行数 | 总元素 | 中位耗时 (ms) | GB/s | 占理论带宽 | rows/s |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| short | block_per_row | 131072 | 1048576 | 1.962 | 2.4 | 2.1% | 66806390 |
+| short | warp_per_row | 131072 | 1048576 | 0.135 | 34.9 | 31.2% | 969696962 |
+| long | block_per_row | 64 | 4194304 | 0.164 | 102.4 | 91.4% | 390625 |
+| long | warp_per_row | 64 | 4194304 | 0.164 | 102.6 | 91.6% | 391313 |
+| mixed | block_per_row | 8192 | 2209670 | 0.146 | 60.8 | 54.3% | 56140351 |
+| mixed | warp_per_row | 8192 | 2209670 | 0.108 | 81.8 | 73.0% | 75549654 |
+
+![KJT 带宽](../results/kjt.svg)

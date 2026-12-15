@@ -1,0 +1,7 @@
+load,variant,rows,elements,ms,gbps,pct_theoretical,rows_per_s
+short,block_per_row,131072,1048576,1.962,2.4,2.1,66806390
+short,warp_per_row,131072,1048576,0.135,34.9,31.2,969696962
+long,block_per_row,64,4194304,0.164,102.4,91.4,390625
+long,warp_per_row,64,4194304,0.164,102.6,91.6,391313
+mixed,block_per_row,8192,2209670,0.146,60.8,54.3,56140351
+mixed,warp_per_row,8192,2209670,0.108,81.8,73.0,75549654

@@ -1,0 +1,7 @@
+load,variant,duration_ms,dram_pct,l1tex_pct,compute_pct,instructions,ipc,occupancy_pct,active_warps_per_scheduler,warp_cycles_per_issued_inst
+short,block,2.460,2.0,88.8,88.7,112984064,1.69,91.4,10.89,25.83
+short,warp,0.150,33.7,60.8,60.0,6946816,1.74,95.7,11.36,26.03
+long,block,0.161,95.0,12.1,6.8,841600,0.19,53.2,6.42,128.81
+long,warp,0.161,95.9,31.0,6.2,307776,0.18,17.1,2.00,43.83
+mixed,block,0.172,48.9,83.4,82.5,7469366,1.62,92.5,10.98,27.07
+mixed,warp,0.090,93.1,16.1,15.8,825676,0.36,65.1,7.59,82.42

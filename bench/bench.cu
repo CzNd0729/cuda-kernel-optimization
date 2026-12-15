@@ -24,6 +24,8 @@
 #include "gemm/naive/naive.h"
 #include "gemm/register_tiled/register_tiled.h"
 #include "gemm/tiled/tiled.h"
+#include "kjt/block_per_row/kjt_block.h"
+#include "kjt/warp_per_row/kjt_warp.h"
 #include "reduction/cub_reduce/cub_reduce.h"
 #include "reduction/indexed/indexed.h"
 #include "reduction/multi/multi.h"
@@ -300,6 +302,145 @@ void run_gemm(const std::filesystem::path& out_dir) {
                                "占 FP32 峰值 (%)", labels, pct, value_labels);
 }
 
+struct KjtWorkload {
+    std::string name;
+    std::vector<int> offsets;
+    std::vector<float> values;
+
+    int rows() const { return static_cast<int>(offsets.size()) - 1; }
+    long long elements() const { return offsets.back(); }
+};
+
+KjtWorkload make_kjt_workload(const std::string& name,
+                              const std::vector<int>& lengths,
+                              std::uint32_t seed) {
+    KjtWorkload w;
+    w.name = name;
+    w.offsets.reserve(lengths.size() + 1);
+    w.offsets.push_back(0);
+    for (int len : lengths) {
+        w.offsets.push_back(w.offsets.back() + len);
+    }
+    w.values = random_floats(static_cast<std::size_t>(w.offsets.back()), seed);
+    return w;
+}
+
+struct KjtRow {
+    std::string workload;
+    std::string variant;
+    int rows = 0;
+    long long elements = 0;
+    double ms = 0.0;
+    double gbps = 0.0;
+    double pct = 0.0;
+    double rows_per_s = 0.0;
+};
+
+void run_kjt(const std::filesystem::path& out_dir) {
+    const bench::EnvInfo env = bench::query_env();
+
+    const std::vector<int> short_lengths(131072, 8);
+    const std::vector<int> long_lengths(64, 65536);
+    const int pattern[] = {1, 7, 63, 255, 1023};
+    std::vector<int> mixed_lengths;
+    mixed_lengths.reserve(8192);
+    for (int i = 0; i < 8192; ++i) {
+        mixed_lengths.push_back(pattern[i % 5]);
+    }
+
+    const std::vector<KjtWorkload> workloads = {
+        make_kjt_workload("short", short_lengths, 31u),
+        make_kjt_workload("long", long_lengths, 37u),
+        make_kjt_workload("mixed", mixed_lengths, 41u),
+    };
+
+    struct Variant {
+        const char* name;
+        void (*sum)(const int*, const float*, float*, int);
+    };
+    const Variant variants[] = {
+        {"block_per_row", kjt::block_per_row_sum},
+        {"warp_per_row", kjt::warp_per_row_sum},
+    };
+
+    std::vector<KjtRow> rows;
+    std::printf("  %-6s %-14s %9s  %8s  %6s  %12s\n", "load", "variant", "ms",
+                "GB/s", "%BW", "rows/s");
+    for (const KjtWorkload& w : workloads) {
+        DevBuf<int> d_offsets(w.offsets.size());
+        DevBuf<float> d_values(w.values.size());
+        DevBuf<float> d_out(static_cast<std::size_t>(w.rows()));
+        d_offsets.upload(w.offsets);
+        d_values.upload(w.values);
+
+        for (const Variant& v : variants) {
+            const double ms = bench::median_ms(
+                [&] {
+                    v.sum(d_offsets.data(), d_values.data(), d_out.data(),
+                          w.rows());
+                },
+                kWarmup, kIters);
+
+            KjtRow row;
+            row.workload = w.name;
+            row.variant = v.name;
+            row.rows = w.rows();
+            row.elements = w.elements();
+            row.ms = ms;
+            const double bytes =
+                (static_cast<double>(w.elements()) + w.rows()) * sizeof(float);
+            row.gbps = bytes / (ms * 1.0e6);
+            row.pct = env.bw_gbps > 0.0 ? row.gbps / env.bw_gbps * 100.0 : 0.0;
+            row.rows_per_s = static_cast<double>(w.rows()) * 1000.0 / ms;
+            rows.push_back(row);
+            std::printf("  %-6s %-14s %9.3f ms  %8.1f GB/s  %6.1f%%  %12.0f\n",
+                        row.workload.c_str(), row.variant.c_str(), row.ms,
+                        row.gbps, row.pct, row.rows_per_s);
+        }
+    }
+
+    // CSV
+    std::ostringstream csv;
+    csv << "load,variant,rows,elements,ms,gbps,pct_theoretical,rows_per_s\n";
+    for (const KjtRow& row : rows) {
+        csv << row.workload << "," << row.variant << "," << row.rows << ","
+            << row.elements << "," << fmt(row.ms, 3) << ","
+            << fmt(row.gbps, 1) << "," << fmt(row.pct, 1) << ","
+            << fmt(row.rows_per_s, 0) << "\n";
+    }
+    bench::write_text_file(out_dir / "kjt.csv", csv.str());
+
+    // Markdown
+    std::ostringstream md;
+    md << "# KJT 基准\n\n" << bench::env_markdown(env) << "\n";
+    md << "- 负载：short 131072 行 × 8 元素；long 64 行 × 65536 元素；"
+          "mixed 8192 行，行长循环 {1, 7, 63, 255, 1023}\n";
+    md << "- 计时：" << kWarmup << " 次 warm-up，" << kIters
+       << " 次迭代，取中位数\n";
+    md << "- 带宽口径：`values` 读字节 + `out` 写字节\n\n";
+    md << "| 负载 | 变体 | 行数 | 总元素 | 中位耗时 (ms) | GB/s | 占理论带宽 | rows/s |\n";
+    md << "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |\n";
+    for (const KjtRow& row : rows) {
+        md << "| " << row.workload << " | " << row.variant << " | " << row.rows
+           << " | " << row.elements << " | " << fmt(row.ms, 3) << " | "
+           << fmt(row.gbps, 1) << " | " << fmt(row.pct, 1) << "% | "
+           << fmt(row.rows_per_s, 0) << " |\n";
+    }
+    bench::write_text_file(out_dir / "kjt.md", md.str());
+
+    // SVG
+    std::vector<std::string> labels;
+    std::vector<double> pct;
+    std::vector<std::string> value_labels;
+    for (const KjtRow& row : rows) {
+        labels.push_back(row.workload + "/" + row.variant);
+        pct.push_back(row.pct);
+        value_labels.push_back(fmt(row.gbps, 1) + " GB/s");
+    }
+    bench::write_bar_chart_svg(out_dir / "kjt.svg", "KJT 带宽",
+                               "占理论带宽 (%)", labels, pct, value_labels);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -333,9 +474,7 @@ int main(int argc, char** argv) {
         const bool run_all = suite == "all";
         if (run_all || suite == "reduction") { run_reduction(out_dir); }
         if (run_all || suite == "gemm") { run_gemm(out_dir); }
-        if (run_all || suite == "kjt") {
-            std::printf("kjt 套件尚未实现，跳过。\n");
-        }
+        if (run_all || suite == "kjt") { run_kjt(out_dir); }
         if (run_all || suite == "bf16") {
             std::printf("bf16 套件尚未实现，跳过。\n");
         }
