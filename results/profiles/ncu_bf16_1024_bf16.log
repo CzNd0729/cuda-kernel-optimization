@@ -1,0 +1,4 @@
+==PROF== Connected to process 22264 (D:\Project\cuda-kernel-optimization\build\bin\bench.exe)
+==PROF== Profiling "bf16_gemm_kernel": 0%....50%....100% - 38 passes
+==PROF== Disconnected from process 22264
+==PROF== Report: D:\Project\cuda-kernel-optimization\results\profiles\bf16_1024_bf16.ncu-repz

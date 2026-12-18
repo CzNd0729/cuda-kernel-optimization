@@ -2,6 +2,7 @@
 //
 // 用法：
 //   bench.exe [all|reduction|gemm|kjt|bf16] [--out-dir DIR]
+#include <cuda_bf16.h>
 #include <cuda_runtime.h>
 
 #include <algorithm>
@@ -18,6 +19,7 @@
 #include <vector>
 
 #include "bench_common.h"
+#include "bf16/gemm/bf16_gemm.h"
 #include "common/cuda_utils.h"
 #include "gemm/block_tiled/block_tiled.h"
 #include "gemm/cublas/cublas_gemm.h"
@@ -63,6 +65,16 @@ public:
                                   cudaMemcpyHostToDevice),
                        "cudaMemcpy(H2D)");
         }
+    }
+
+    std::vector<T> download() const {
+        std::vector<T> host(count_);
+        if (count_ > 0) {
+            cuda_check(cudaMemcpy(host.data(), ptr_, count_ * sizeof(T),
+                                  cudaMemcpyDeviceToHost),
+                       "cudaMemcpy(D2H)");
+        }
+        return host;
     }
 
 private:
@@ -302,6 +314,220 @@ void run_gemm(const std::filesystem::path& out_dir) {
                                "占 FP32 峰值 (%)", labels, pct, value_labels);
 }
 
+std::vector<__nv_bfloat16> to_bf16(const std::vector<float>& h) {
+    std::vector<__nv_bfloat16> out(h.size());
+    for (std::size_t i = 0; i < h.size(); ++i) {
+        out[i] = __float2bfloat16(h[i]);
+    }
+    return out;
+}
+
+// ||got - ref||_F / ||ref||_F。
+double rel_fro_error(const std::vector<float>& got,
+                     const std::vector<float>& ref) {
+    double err2 = 0.0;
+    double ref2 = 0.0;
+    for (std::size_t i = 0; i < got.size(); ++i) {
+        const double d =
+            static_cast<double>(got[i]) - static_cast<double>(ref[i]);
+        err2 += d * d;
+        ref2 += static_cast<double>(ref[i]) * static_cast<double>(ref[i]);
+    }
+    return ref2 > 0.0 ? std::sqrt(err2 / ref2) : std::sqrt(err2);
+}
+
+struct Bf16Row {
+    std::string workload;
+    std::string variant;
+    int M = 0;
+    int N = 0;
+    int K = 0;
+    double ms = 0.0;
+    double gflops = 0.0;
+    double pct = 0.0;
+    double vs_register = 1.0;
+    double vs_cublas = 1.0;
+    double rel_error = 0.0;
+    bool has_error = false;
+};
+
+void run_bf16(const std::filesystem::path& out_dir) {
+    const bench::EnvInfo env = bench::query_env();
+
+    struct Workload {
+        const char* name;
+        int M;
+        int N;
+        int K;
+    };
+    const Workload workloads[] = {
+        {"1024", 1024, 1024, 1024},
+        {"256", 256, 256, 256},
+    };
+
+    constexpr int kNumVariants = 3;
+    struct Variant {
+        const char* name;
+        bool is_bf16;
+    };
+    const Variant variants[kNumVariants] = {
+        {"bf16", true},
+        {"register_tiled", false},
+        {"cublas", false},
+    };
+
+    std::vector<Bf16Row> rows;
+    std::printf("  %-6s %-15s %9s  %9s  %6s  %8s  %8s  %10s\n", "shape",
+                "variant", "ms", "GFLOP/s", "%FP32", "vs_reg", "vs_cublas",
+                "rel_err");
+    for (const Workload& w : workloads) {
+        const std::size_t an = static_cast<std::size_t>(w.M) * w.K;
+        const std::size_t bn = static_cast<std::size_t>(w.K) * w.N;
+        const std::size_t cn = static_cast<std::size_t>(w.M) * w.N;
+
+        const std::vector<float> host_a = random_floats(an, 123u);
+        const std::vector<float> host_b = random_floats(bn, 456u);
+        const std::vector<__nv_bfloat16> host_a_bf = to_bf16(host_a);
+        const std::vector<__nv_bfloat16> host_b_bf = to_bf16(host_b);
+
+        DevBuf<float> dA(an);
+        DevBuf<float> dB(bn);
+        DevBuf<float> dC(cn);
+        DevBuf<__nv_bfloat16> dA_bf(an);
+        DevBuf<__nv_bfloat16> dB_bf(bn);
+        dA.upload(host_a);
+        dB.upload(host_b);
+        dA_bf.upload(host_a_bf);
+        dB_bf.upload(host_b_bf);
+
+        // 以同输入的 FP32 register_tiled 输出作为误差参考。
+        gemm::register_tiled_gemm(dA.data(), dB.data(), dC.data(), w.M, w.N,
+                                  w.K);
+        cuda_check(cudaDeviceSynchronize(), "bf16 reference synchronize");
+        const std::vector<float> ref = dC.download();
+
+        double ms_arr[kNumVariants] = {};
+        double err_arr[kNumVariants] = {};
+        bool has_err[kNumVariants] = {};
+        for (int vi = 0; vi < kNumVariants; ++vi) {
+            const Variant& v = variants[vi];
+            ms_arr[vi] = bench::median_ms(
+                [&] {
+                    if (v.is_bf16) {
+                        bf16::gemm(dA_bf.data(), dB_bf.data(), dC.data(), w.M,
+                                   w.N, w.K);
+                    }
+                    else if (std::string(v.name) == "register_tiled") {
+                        gemm::register_tiled_gemm(dA.data(), dB.data(),
+                                                  dC.data(), w.M, w.N, w.K);
+                    }
+                    else {
+                        gemm::cublas_gemm(dA.data(), dB.data(), dC.data(), w.M,
+                                          w.N, w.K);
+                    }
+                },
+                kWarmup, kIters);
+            if (v.is_bf16) {
+                bf16::gemm(dA_bf.data(), dB_bf.data(), dC.data(), w.M, w.N,
+                           w.K);
+                cuda_check(cudaDeviceSynchronize(), "bf16 output synchronize");
+                err_arr[vi] = rel_fro_error(dC.download(), ref);
+                has_err[vi] = true;
+            }
+        }
+
+        const double flops = 2.0 * w.M * w.N * w.K;
+        for (int vi = 0; vi < kNumVariants; ++vi) {
+            Bf16Row row;
+            row.workload = w.name;
+            row.variant = variants[vi].name;
+            row.M = w.M;
+            row.N = w.N;
+            row.K = w.K;
+            row.ms = ms_arr[vi];
+            row.gflops = flops / (row.ms * 1.0e6);
+            row.pct = env.fp32_peak_gflops > 0.0
+                          ? row.gflops / env.fp32_peak_gflops * 100.0
+                          : 0.0;
+            row.vs_register = ms_arr[1] / row.ms;
+            row.vs_cublas = ms_arr[2] / row.ms;
+            row.rel_error = err_arr[vi];
+            row.has_error = has_err[vi];
+            rows.push_back(row);
+            if (row.has_error) {
+                std::printf(
+                    "  %-6s %-15s %9.3f ms  %9.1f  %6.1f%%  %7.2fx  %7.2fx  "
+                    "%10.4f\n",
+                    row.workload.c_str(), row.variant.c_str(), row.ms,
+                    row.gflops, row.pct, row.vs_register, row.vs_cublas,
+                    row.rel_error);
+            }
+            else {
+                std::printf(
+                    "  %-6s %-15s %9.3f ms  %9.1f  %6.1f%%  %7.2fx  %7.2fx  "
+                    "%10s\n",
+                    row.workload.c_str(), row.variant.c_str(), row.ms,
+                    row.gflops, row.pct, row.vs_register, row.vs_cublas, "-");
+            }
+        }
+    }
+
+    // CSV
+    std::ostringstream csv;
+    csv << "workload,M,N,K,variant,ms,gflops,pct_fp32_peak,vs_register_tiled,"
+           "vs_cublas,rel_error_vs_fp32\n";
+    for (const Bf16Row& row : rows) {
+        csv << row.workload << "," << row.M << "," << row.N << "," << row.K
+            << "," << row.variant << "," << fmt(row.ms, 3) << ","
+            << fmt(row.gflops, 1) << "," << fmt(row.pct, 1) << ","
+            << fmt(row.vs_register, 2) << "," << fmt(row.vs_cublas, 2) << ",";
+        if (row.has_error) { csv << fmt(row.rel_error, 4); }
+        csv << "\n";
+    }
+    bench::write_text_file(out_dir / "bf16.csv", csv.str());
+
+    // Markdown
+    std::ostringstream md;
+    md << "# BF16 GEMM 基准\n\n" << bench::env_markdown(env) << "\n";
+    md << "- 负载：方阵 1024 与 256（后者算术强度较低）" << "\n";
+    md << "- 输入 A、B 为 BF16（存前按 `__float2bfloat16` 从 FP32 舍入），"
+          "输出 C 为 FP32\n";
+    md << "- 对照：FP32 `register_tiled`（同 64x64 tile / 4x4 寄存器分块 / "
+          "K-tile 16）与 cuBLAS `cublasSgemm`\n";
+    md << "- 计时：" << kWarmup << " 次 warm-up，" << kIters
+       << " 次迭代，取中位数\n";
+    md << "- 相对 register_tiled / cuBLAS 列：`对照耗时 / 该变体耗时`，"
+          ">1 表示更快\n";
+    md << "- 误差：BF16 输出相对同输入 FP32 `register_tiled` 输出的 "
+          "Frobenius 相对误差（`||got - ref||_F / ||ref||_F`）\n\n";
+    md << "| 负载 | 变体 | 中位耗时 (ms) | GFLOP/s | 占 FP32 峰值 | "
+          "相对 register_tiled | 相对 cuBLAS | Frobenius 相对误差 |\n";
+    md << "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |\n";
+    for (const Bf16Row& row : rows) {
+        md << "| " << row.workload << " | " << row.variant << " | "
+           << fmt(row.ms, 3) << " | " << fmt(row.gflops, 1) << " | "
+           << fmt(row.pct, 1) << "% | " << fmt(row.vs_register, 2) << "× | "
+           << fmt(row.vs_cublas, 2) << "× | ";
+        if (row.has_error) { md << fmt(row.rel_error, 4); }
+        else { md << "-"; }
+        md << " |\n";
+    }
+    bench::write_text_file(out_dir / "bf16.md", md.str());
+
+    // SVG
+    std::vector<std::string> labels;
+    std::vector<double> pct;
+    std::vector<std::string> value_labels;
+    for (const Bf16Row& row : rows) {
+        if (row.variant == "cublas") { continue; }
+        labels.push_back(row.workload + "/" + row.variant);
+        pct.push_back(row.pct);
+        value_labels.push_back(fmt(row.gflops, 1) + " GFLOP/s");
+    }
+    bench::write_bar_chart_svg(out_dir / "bf16.svg", "BF16 GEMM 算力",
+                               "占 FP32 峰值 (%)", labels, pct, value_labels);
+}
+
 struct KjtWorkload {
     std::string name;
     std::vector<int> offsets;
@@ -475,9 +701,7 @@ int main(int argc, char** argv) {
         if (run_all || suite == "reduction") { run_reduction(out_dir); }
         if (run_all || suite == "gemm") { run_gemm(out_dir); }
         if (run_all || suite == "kjt") { run_kjt(out_dir); }
-        if (run_all || suite == "bf16") {
-            std::printf("bf16 套件尚未实现，跳过。\n");
-        }
+        if (run_all || suite == "bf16") { run_bf16(out_dir); }
         return 0;
     } catch (const std::exception& e) {
         std::fprintf(stderr, "bench 失败：%s\n", e.what());

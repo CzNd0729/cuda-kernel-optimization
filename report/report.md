@@ -219,6 +219,47 @@ bench：0.479 ms，4487.4 GFLOP/s（64.2%，9.11×）；nsys 里 kernel 0.459 ms
 
 ![GEMM 算力](../results/gemm.svg)
 
+## BF16 GEMM
+
+### bf16 gemm vs FP32 gemm
+
+bench：1024³ 0.842 ms，2551.1 GFLOP/s（36.5% FP32 峰值），相对同结构 FP32 `register_tiled` 0.86×；输出相对 FP32 参考的 Frobenius 相对误差 0.0021。
+
+BF16：
+
+![bf16 Speed Of Light](images/bf16_speed_of_light.png)
+![bf16 Memory Workload Analysis](images/bf16_memory_workload.png)
+
+FP32 `register_tiled`：
+
+![register_tiled Speed Of Light](images/bf16_register_tiled_speed_of_light.png)
+![register_tiled Memory Workload Analysis](images/bf16_register_tiled_memory_workload.png)
+
+- 结构与 `gemm register_tiled` 相同（64×64 block、K-tile 16、每线程 4×4 输出），只把 A、B 换成 `__nv_bfloat16` 存储，计算前转 FP32；输出仍为 FP32
+- 带宽：DRAM 读 26.263 vs 52.205 MB（0.50×），L2 流量 74.3 vs 138.7 MB，DRAM 吞吐 26.0% vs 58.6%；DRAM 写 4.425 vs 4.446 MB 不变（输出 FP32）
+- 算力：Compute 67.8% vs 64.0%，仍是 FP32 FMA + 转换，另有 shared load 2-way bank conflict（潜在开销 11.2%），ncu 中 1024³ 耗时 1.063 vs 0.873 ms（0.82×），没有更快
+- 误差：输入 BF16 舍入、FP32 累加，1024³ 和 256³ 的 Frobenius 相对误差均为 0.0021
+
+### 基准数据
+
+- 输入：A、B 为 BF16，C 为 FP32；1024³ 与 256³ 方阵
+- 对照：FP32 `register_tiled`（同结构）、FP32 cuBLAS `cublasSgemm`
+- 计时：3 次 warm-up，10 次迭代，取中位数
+- 误差：相对同输入 FP32 `register_tiled` 输出的 Frobenius 相对误差
+
+| 负载 | 变体 | 中位耗时 (ms) | GFLOP/s | 占 FP32 峰值 | 相对 register_tiled | 相对 cuBLAS | Frobenius 相对误差 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1024 | bf16 | 0.842 | 2551.1 | 36.5% | 0.86× | 0.58× | 0.0021 |
+| 1024 | register_tiled | 0.728 | 2950.2 | 42.2% | 1.00× | 0.67× | - |
+| 1024 | cublas | 0.485 | 4424.4 | 63.3% | 1.50× | 1.00× | - |
+| 256 | bf16 | 0.036 | 936.2 | 13.4% | 1.07× | 1.04× | 0.0021 |
+| 256 | register_tiled | 0.038 | 873.8 | 12.5% | 1.00× | 0.97× | - |
+| 256 | cublas | 0.037 | 902.0 | 12.9% | 1.03× | 1.00× | - |
+
+![BF16 GEMM 算力](../results/bf16.svg)
+
+图中只对比 `bf16` 与本结构 FP32 `register_tiled`；`cublas` 为 FP32 `cublasSgemm` 对照，仅列在表中。
+
 ## KJT
 
 三种负载：short 为 131072 行 × 8 元素（行多、行长极短），long 为 64 行 × 65536 元素（行少、行长极长），mixed 为 8192 行，行长在 {1, 7, 63, 255, 1023} 间循环。

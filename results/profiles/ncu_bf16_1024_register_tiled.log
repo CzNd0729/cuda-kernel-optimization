@@ -1,0 +1,4 @@
+==PROF== Connected to process 12228 (D:\Project\cuda-kernel-optimization\build\bin\bench.exe)
+==PROF== Profiling "register_tiled_gemm_kernel": 0%....50%....100% - 38 passes
+==PROF== Disconnected from process 12228
+==PROF== Report: D:\Project\cuda-kernel-optimization\results\profiles\bf16_1024_register_tiled.ncu-repz
