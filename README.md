@@ -5,6 +5,7 @@ CUDA Reduction / GEMM / KJT kernel 的性能优化实践。
 - **Reduction**：naive → indexed → sequential → multi → shuffle → vectorized，附 CUB `DeviceReduce` 对照
 - **GEMM**：naive → tiled → block_tiled → register_tiled，附 cuBLAS 对照
 - **KJT（变长求和）**：block-per-row、warp-per-row
+- **BF16 GEMM**：CUDA Core 标量路线（BF16 存储 + FP32 累加），2D 寄存器分块，附 FP32 `register_tiled` 与 cuBLAS 对照
 
 ## 环境依赖
 
@@ -31,7 +32,7 @@ cd cuda-kernel-optimization
 
 ```powershell
 .\scripts\build.ps1 all                    # test + bench
-.\scripts\build.ps1 bench -Suite reduction # 只跑单个套件：reduction / gemm / kjt / all
+.\scripts\build.ps1 bench -Suite reduction # 只跑单个套件：reduction / gemm / kjt / bf16 / all
 .\scripts\build.ps1 test -Arch sm_86       # 默认 -Arch native
 .\scripts\build.ps1 clean                  # 删除 build/
 ```
@@ -44,6 +45,7 @@ cd cuda-kernel-optimization
 - Reduction：16,000,000 个 float，指标为耗时、GB/s、占理论带宽比例（按读入字节计）
 - GEMM：1024×1024 方阵，FP32，指标为耗时、GFLOP/s、占 FP32 峰值比例，含 cuBLAS 对照
 - KJT：short（131072 行 × 8 元素）、long（64 行 × 65536 元素）、mixed（8192 行，行长循环 `{1, 7, 63, 255, 1023}`），指标为耗时、GB/s、rows/s
+- BF16 GEMM：256 与 1024 方阵，A、B 为 BF16，C 为 FP32，指标为耗时、GFLOP/s、占理论 FP32 峰值比例、相对 FP32 `register_tiled` / cuBLAS 的倍率以及 Frobenius 相对误差
 - 结果文件：`results/<suite>.csv`、`<suite>.md`、`<suite>.svg`；Profile 证据在 `results/profiles/`
 
 ## 目录结构
