@@ -37,34 +37,8 @@ $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 $BuildDir = Join-Path $RepoRoot "build"
 $BinDir   = Join-Path $BuildDir "bin"
-$SrcDir   = Join-Path $RepoRoot "src"
 $TestsDir = Join-Path $RepoRoot "tests"
-$BenchDir = Join-Path $RepoRoot "bench"
 $ResultsDir = Join-Path $RepoRoot "results"
-
-$NvccFlags = @(
-    "-std=c++20",
-    "-arch=$Arch",
-    "-lineinfo",
-    "-Xcompiler=/utf-8",
-    "-Xcompiler=/EHsc",
-    "-Xcompiler=/W4",
-    # CUDA 13 的 CCCL / CUB 头文件要求标准一致性预处理器。
-    "-Xcompiler=/Zc:preprocessor",
-    "-Xcompiler=/MD",
-    "-Xcompiler=/Zi",
-    # 多个 .cu 并行编译时共享同一个 PDB，/FS 允许串行写入。
-    "-Xcompiler=/FS"
-)
-
-# 测试文件放在 tests/<family>/ 下，链接 src/<family>/ 的全部源码。
-# kernel 家族由 src/ 下的子目录决定（common 只放公共头文件）。
-function Get-KernelFamilies {
-    if (-not (Test-Path $SrcDir)) { return @() }
-    return @(Get-ChildItem $SrcDir -Directory |
-             Where-Object { $_.Name -ne "common" } |
-             Sort-Object Name | ForEach-Object { $_.Name })
-}
 
 # ---------------------------------------------------------------- MSVC 环境
 
@@ -82,6 +56,7 @@ function Initialize-MsvcEnv {
     if (-not $vsPath) {
         throw "VS 已安装但缺少 C++ 工具链，请勾选「使用 C++ 的桌面开发」。"
     }
+    $script:VsPath = $vsPath
 
     $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
     if (-not (Test-Path $vcvars)) { throw "找不到 vcvars64.bat：$vcvars" }
@@ -154,6 +129,73 @@ function Initialize-Cuda {
     Write-Host "CUDA: $root  ($versionLine)" -ForegroundColor DarkGray
 }
 
+# ---------------------------------------------------------------- CMake
+
+function Find-CMake {
+    $cmakeOnPath = Get-Command cmake -ErrorAction SilentlyContinue
+    if ($cmakeOnPath) { return $cmakeOnPath.Source }
+
+    if ($script:VsPath) {
+        $bundled = Join-Path $script:VsPath "Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
+        if (Test-Path $bundled) { return $bundled }
+    }
+
+    throw "找不到 cmake —— 请安装 CMake 并加入 PATH（Visual Studio 安装器中勾选「用于 Windows 的 C++ CMake 工具」亦可）。"
+}
+
+function Find-Ninja {
+    $ninjaOnPath = Get-Command ninja -ErrorAction SilentlyContinue
+    if ($ninjaOnPath) { return $ninjaOnPath.Source }
+
+    if ($script:VsPath) {
+        $bundled = Join-Path $script:VsPath "Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe"
+        if (Test-Path $bundled) { return $bundled }
+    }
+    return $null
+}
+
+function Resolve-CudaArchitecture {
+    param([string]$Value)
+
+    if ($Value -eq "native") { return "native" }
+    # nvcc 写法 sm_86 -> CMake 的 CMAKE_CUDA_ARCHITECTURES 写法 86
+    return ($Value -replace '^sm_', '')
+}
+
+function Initialize-CMakeProject {
+    $script:CMake = Find-CMake
+    $cudaArch = Resolve-CudaArchitecture $Arch
+
+    Write-Host "配置 CMake（CUDA 架构：$cudaArch）..." -ForegroundColor DarkGray
+    $cmakeArgs = @(
+        "-S", $RepoRoot,
+        "-B", $BuildDir,
+        "-DCMAKE_BUILD_TYPE=Release",
+        "-DCMAKE_CUDA_COMPILER=$script:Nvcc",
+        "-DCMAKE_CUDA_ARCHITECTURES=$cudaArch"
+    )
+    # Windows 的 Visual Studio 生成器要求安装 NVIDIA 的 VS 集成组件；
+    # Ninja 只需要 vcvars 提供的 cl.exe，且不绑定编译器（Linux 同样可用）。
+    $ninja = Find-Ninja
+    if ($ninja) {
+        $cmakeArgs += @("-G", "Ninja", "-DCMAKE_MAKE_PROGRAM=$ninja")
+    }
+    $code = Invoke-NativeCommand { & $script:CMake @cmakeArgs }
+    if ($code -ne 0) { throw "CMake 配置失败" }
+}
+
+function Invoke-CMakeBuild {
+    param([string[]]$Targets = @())
+
+    $cmakeArgs = @("--build", $BuildDir, "--config", "Release", "--parallel")
+    if ($Targets.Count -gt 0) {
+        $cmakeArgs += "--target"
+        $cmakeArgs += $Targets
+    }
+    $code = Invoke-NativeCommand { & $script:CMake @cmakeArgs }
+    if ($code -ne 0) { throw "编译失败：$($Targets -join ', ')" }
+}
+
 # ---------------------------------------------------------------- 进程
 
 function Invoke-NativeCommand {
@@ -189,36 +231,6 @@ function Invoke-Program {
     }
 }
 
-# ---------------------------------------------------------------- 编译
-
-function Invoke-NvccBuild {
-    param(
-        [string[]]$Sources,
-        [string[]]$IncludeDirs,
-        [string]$OutputName
-    )
-
-    New-Item -ItemType Directory -Force $BinDir | Out-Null
-    $exe = Join-Path $BinDir "$OutputName.exe"
-
-    $nvccArgs = @($NvccFlags)
-    foreach ($dir in $IncludeDirs) { $nvccArgs += "-I$dir" }
-    $nvccArgs += $Sources
-    $nvccArgs += @("-lcublas", "-o", $exe)
-
-    $code = Invoke-NativeCommand { & $script:Nvcc @nvccArgs }
-    if ($code -ne 0) { throw "编译失败：$OutputName" }
-    return $exe
-}
-
-function Get-SourceFiles {
-    param([string]$Dir)
-
-    if (-not (Test-Path $Dir)) { return @() }
-    return @(Get-ChildItem $Dir -Recurse -Filter *.cu -File |
-             Sort-Object FullName | ForEach-Object { $_.FullName })
-}
-
 # ---------------------------------------------------------------- 测试
 
 function Invoke-Tests {
@@ -229,21 +241,25 @@ function Invoke-Tests {
         return
     }
 
+    $names = @()
     foreach ($testFile in $testFiles) {
         $name = [System.IO.Path]::GetFileNameWithoutExtension($testFile.Name)
         $family = Split-Path -Leaf $testFile.DirectoryName
-        $families = Get-KernelFamilies
-        if ($families -notcontains $family) {
-            throw "测试文件必须放在 tests/<family>/ 下（family 可选：$($families -join ', ')）：$($testFile.FullName)"
+        if (-not (Test-Path (Join-Path $RepoRoot "src\$family"))) {
+            throw "测试文件必须放在 tests/<family>/ 下，且 src/<family>/ 存在：$($testFile.FullName)"
         }
-        $sources = @($testFile.FullName) + (Get-SourceFiles (Join-Path $SrcDir $family))
-        $includes = @($SrcDir, $TestsDir, $BenchDir)
+        $names += $name
+    }
 
+    Write-Host ""
+    Write-Host "=== 编译测试 ===" -ForegroundColor Cyan
+    Invoke-CMakeBuild -Targets $names
+
+    foreach ($name in $names) {
         Write-Host ""
-        Write-Host "=== 编译 $name ===" -ForegroundColor Cyan
-        $exe = Invoke-NvccBuild -Sources $sources -IncludeDirs $includes -OutputName $name
-
         Write-Host "=== 运行 $name ===" -ForegroundColor Cyan
+        $exe = Join-Path $BinDir "$name.exe"
+        if (-not (Test-Path $exe)) { throw "找不到可执行文件：$exe" }
         if ($Sanitize) {
             if (-not $script:ComputeSanitizer) {
                 throw "找不到 compute-sanitizer，无法使用 -Sanitize。"
@@ -262,19 +278,17 @@ function Invoke-Tests {
 # ---------------------------------------------------------------- 基准
 
 function Invoke-Bench {
-    $benchSource = Join-Path $BenchDir "bench.cu"
-    if (-not (Test-Path $benchSource)) {
+    if (-not (Test-Path (Join-Path $RepoRoot "bench\bench.cu"))) {
         Write-Host "没有找到 bench/bench.cu，跳过。" -ForegroundColor Yellow
         return
     }
 
-    $sources = @($benchSource) + (Get-SourceFiles $SrcDir)
-    $includes = @($SrcDir, $BenchDir)
-
     Write-Host ""
     Write-Host "=== 编译 bench ===" -ForegroundColor Cyan
-    $exe = Invoke-NvccBuild -Sources $sources -IncludeDirs $includes -OutputName "bench"
+    Invoke-CMakeBuild -Targets @("bench")
 
+    $exe = Join-Path $BinDir "bench.exe"
+    if (-not (Test-Path $exe)) { throw "找不到可执行文件：$exe" }
     Write-Host "=== 运行 bench ($Suite) ===" -ForegroundColor Cyan
     $code = Invoke-Program -Path $exe -Arguments @($Suite, "--out-dir", $ResultsDir)
     if ($code -ne 0) { throw "bench 运行失败" }
@@ -295,16 +309,19 @@ switch ($Target) {
     "test" {
         Initialize-MsvcEnv
         Initialize-Cuda
+        Initialize-CMakeProject
         Invoke-Tests
     }
     "bench" {
         Initialize-MsvcEnv
         Initialize-Cuda
+        Initialize-CMakeProject
         Invoke-Bench
     }
     "all" {
         Initialize-MsvcEnv
         Initialize-Cuda
+        Initialize-CMakeProject
         Invoke-Tests
         Invoke-Bench
     }
