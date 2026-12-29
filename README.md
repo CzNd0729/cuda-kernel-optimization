@@ -67,12 +67,12 @@ bench/                  # 统一基准程序 bench.cu
 scripts/build.ps1       # Windows 构建、测试、基准入口（调用 CMake）
 CMakeLists.txt          # 跨平台构建配置
 results/                # 基准数据、图表与 Profile 证据
-report/                 # 性能分析报告与 Nsight 截图
+report/                 # 报告图片（Nsight 截图）
 ```
 
 ## 报告
 
-性能分析报告见 [report/report.md](report/report.md)。
+实验报告见 [REPORT.md](REPORT.md)。
 
 ## 说明
 
